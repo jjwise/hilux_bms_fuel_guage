@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>BMS Dashboard</title>
+  <link rel="stylesheet" href="styleSheet.css" />
+</head>
+
+<body>
+  <div class="wrap">
+    <header class="top">
+      <div class="title">
+        <h1>BMS</h1>
+        <div class="sub">
+          <span id="statusDot" class="dot"></span>
+          <span id="statusText" class="status">Disconnected</span>
+          <span class="sep">•</span>
+          <span id="lastSeen" class="muted">—</span>
+        </div>
+      </div>
+
+      <div class="actions">
+        <button id="btnReconnect" class="btn">Reconnect</button>
+      </div>
+    </header>
+
+    <section class="cards">
+      <div class="card">
+        <div class="cardHead">
+          <div class="label">State of charge</div>
+          <div id="socText" class="value">—%</div>
+        </div>
+        <div class="bar">
+          <div id="socBar" class="barFill" style="width:0%"></div>
+        </div>
+        <div class="hint muted">Voltage-based estimate</div>
+      </div>
+
+      <div class="card">
+        <div class="label">Pack voltage (cells)</div>
+        <div id="packCellsV" class="value">— V</div>
+        <div class="muted" id="packCellsVSub">— mV/cell avg</div>
+      </div>
+
+      <div class="card">
+        <div class="label">Cell spread</div>
+        <div class="row">
+          <div>
+            <div class="smallLabel muted">Min</div>
+            <div id="cellMin" class="valueSmall">—</div>
+          </div>
+          <div>
+            <div class="smallLabel muted">Max</div>
+            <div id="cellMax" class="valueSmall">—</div>
+          </div>
+          <div>
+            <div class="smallLabel muted">Δ</div>
+            <div id="cellDelta" class="valueSmall">—</div>
+          </div>
+        </div>
+        <div class="hint muted">mV</div>
+      </div>
+
+      <div class="card">
+        <div class="label">ADC pack voltage</div>
+        <div id="packAdcV" class="value">— V</div>
+        <div class="hint muted">If your firmware populates it</div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panelHead">
+        <h2>Cells</h2>
+        <div class="muted" id="cellCount">—</div>
+      </div>
+
+      <div id="cellsGrid" class="cells"></div>
+
+      <div class="footer muted">
+        Tip: if values look wrong, log raw units (mV vs 0.1mV) in firmware.
+      </div>
+    </section>
+  </div>
+
+<script>
+(() => {
+  "use strict";
+
+  // Build the cell tiles once (30 tiles for 12+12+6)
+  const TOTAL_CELLS = 30;
+  const cellsGrid = document.getElementById("cellsGrid");
+  const cellEls = [];
+
+  for (let i = 0; i < TOTAL_CELLS; i++) {
+    const tile = document.createElement("div");
+    tile.className = "cell";
+
+    const n = document.createElement("div");
+    n.className = "cellN";
+    n.textContent = `#${i+1}`;
+
+    const v = document.createElement("div");
+    v.className = "cellV";
+    v.textContent = "—";
+
+    const s = document.createElement("div");
+    s.className = "cellS muted";
+    s.textContent = "mV";
+
+    tile.appendChild(n);
+    tile.appendChild(v);
+    tile.appendChild(s);
+
+    cellsGrid.appendChild(tile);
+    cellEls.push({ tile, v, s });
+  }
+
+  // UI refs
+  const statusDot  = document.getElementById("statusDot");
+  const statusText = document.getElementById("statusText");
+  const lastSeen   = document.getElementById("lastSeen");
+
+  const socText = document.getElementById("socText");
+  const socBar  = document.getElementById("socBar");
+
+  const packCellsV    = document.getElementById("packCellsV");
+  const packCellsVSub = document.getElementById("packCellsVSub");
+  const packAdcV      = document.getElementById("packAdcV");
+
+  const cellMin   = document.getElementById("cellMin");
+  const cellMax   = document.getElementById("cellMax");
+  const cellDelta = document.getElementById("cellDelta");
+  const cellCount = document.getElementById("cellCount");
+
+  const btnReconnect = document.getElementById("btnReconnect");
+
+  // WebSocket
+  let ws = null;
+  let reconnectTimer = null;
+
+  function setStatus(connected, text) {
+    statusDot.classList.toggle("ok", connected);
+    statusText.textContent = text;
+  }
+
+  function fmtV(v) {
+    if (v === null || v === undefined || Number.isNaN(v)) return "—";
+    return `${v.toFixed(2)} V`;
+  }
+
+  function fmtMV(mv) {
+    if (mv === null || mv === undefined || Number.isNaN(mv)) return "—";
+    return `${Math.round(mv)} mV`;
+  }
+
+  function fmtPct(p) {
+    if (p === null || p === undefined || Number.isNaN(p)) return "—%";
+    return `${p.toFixed(1)}%`;
+  }
+
+  function updateUI(obj) {
+    // Timestamp
+    if (typeof obj.ts_ms === "number") {
+      lastSeen.textContent = `Last update: ${obj.ts_ms} ms`;
+    } else {
+      lastSeen.textContent = "Last update: —";
+    }
+
+    // SOC
+    const soc = (typeof obj.soc_percent === "number") ? obj.soc_percent : null;
+    socText.textContent = fmtPct(soc);
+    const socClamped = Math.max(0, Math.min(100, soc ?? 0));
+    socBar.style.width = `${socClamped}%`;
+
+    // Pack voltages
+    packCellsV.textContent = fmtV(obj.pack_v_cells);
+    packAdcV.textContent   = fmtV(obj.pack_v_adc);
+
+    // Cell list
+    const cells = Array.isArray(obj.cells_mV) ? obj.cells_mV : [];
+    cellCount.textContent = `${cells.length || TOTAL_CELLS} cells`;
+
+    // If we have cells, compute avg mV/cell for subtitle
+    let sum = 0, count = 0;
+    for (let i = 0; i < Math.min(TOTAL_CELLS, cells.length); i++) {
+      const mv = cells[i];
+      if (typeof mv === "number") { sum += mv; count++; }
+    }
+    if (count > 0) {
+      packCellsVSub.textContent = `${Math.round(sum / count)} mV/cell avg`;
+    } else {
+      packCellsVSub.textContent = "— mV/cell avg";
+    }
+
+    // Update tiles (exactly 30 tiles; missing values become —)
+    for (let i = 0; i < TOTAL_CELLS; i++) {
+      const mv = (i < cells.length) ? cells[i] : null;
+      if (typeof mv === "number") {
+        cellEls[i].v.textContent = mv.toFixed(0);
+        cellEls[i].s.textContent = "mV";
+        cellEls[i].tile.classList.remove("empty");
+      } else {
+        cellEls[i].v.textContent = "—";
+        cellEls[i].s.textContent = "";
+        cellEls[i].tile.classList.add("empty");
+      }
+    }
+
+    // Min/Max/Delta (use provided if present, else compute from cells)
+    const minMv = (typeof obj.cell_min_mV === "number") ? obj.cell_min_mV : null;
+    const maxMv = (typeof obj.cell_max_mV === "number") ? obj.cell_max_mV : null;
+    const delMv = (typeof obj.cell_delta_mV === "number") ? obj.cell_delta_mV : null;
+
+    if (minMv !== null && maxMv !== null && delMv !== null) {
+      cellMin.textContent   = String(Math.round(minMv));
+      cellMax.textContent   = String(Math.round(maxMv));
+      cellDelta.textContent = String(Math.round(delMv));
+    } else {
+      // fallback compute
+      let mn = Infinity, mx = -Infinity;
+      for (const mv of cells) {
+        if (typeof mv !== "number") continue;
+        if (mv < mn) mn = mv;
+        if (mv > mx) mx = mv;
+      }
+      if (mn !== Infinity && mx !== -Infinity) {
+        cellMin.textContent   = String(Math.round(mn));
+        cellMax.textContent   = String(Math.round(mx));
+        cellDelta.textContent = String(Math.round(mx - mn));
+      } else {
+        cellMin.textContent = cellMax.textContent = cellDelta.textContent = "—";
+      }
+    }
+  }
+
+  function connect() {
+    clearTimeout(reconnectTimer);
+
+    const url = `ws://${location.hostname}/ws`;
+    try {
+      ws = new WebSocket(url); // no subprotocol needed for AsyncWebSocket
+    } catch (e) {
+      setStatus(false, "WebSocket failed");
+      scheduleReconnect();
+      return;
+    }
+
+    ws.onopen = () => {
+      setStatus(true, "Connected");
+    };
+
+    ws.onmessage = (evt) => {
+      setStatus(true, "Connected");
+      try {
+        const obj = JSON.parse(evt.data);
+        updateUI(obj);
+      } catch (e) {
+        console.log("Bad JSON:", evt.data);
+      }
+    };
+
+    ws.onclose = () => {
+      setStatus(false, "Disconnected");
+      scheduleReconnect();
+    };
+
+    ws.onerror = () => {
+      setStatus(false, "Error");
+      // onclose will schedule reconnect
+    };
+  }
+
+  function scheduleReconnect() {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(connect, 1000);
+  }
+
+  btnReconnect.addEventListener("click", () => {
+    try { if (ws) ws.close(); } catch {}
+    connect();
+  });
+
+  // Go
+  setStatus(false, "Connecting…");
+  connect();
+})();
+</script>
+</body>
+</html>
