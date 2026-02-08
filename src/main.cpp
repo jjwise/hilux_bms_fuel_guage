@@ -7,11 +7,14 @@
 
 #include <fuel_guage.h>
 #include <MAX14921.h>
+#include <Adafruit_ADS1X15.h>
 
 #include "bms_can.h"
 #include "bms_metrics.h"
+#include "soc_estimator.h"
 #include "web_ui.h"
 #include "wifi_ap.h"
+#include "debug_log.h"
 
 // -------------------- Your existing constants --------------------
 const uint8_t IGNITION_PIN = 12; // also tdi
@@ -21,12 +24,45 @@ const uint8_t CHARGE_PIN   = 13; // also tck
 static const gpio_num_t CAN_RX = GPIO_NUM_4;
 static const gpio_num_t CAN_TX = GPIO_NUM_5;
 
-AsyncWebServer server(80);
-AsyncWebSocket ws("/ws");
-AsyncEventSource events("/events");
+#define SHUNT_ADC_ADDR 0x4B
+const float ISO_GAIN = 8.2f;
+const float SHUNT_RESISTANCE_UOHM = 125.0f; // micro-ohms
+Adafruit_ADS1115 shuntAdc;
 
-const char *ssid = "Ute";
-const char *password = NULL;
+AsyncWebServer webServer(80);
+AsyncWebSocket webSocket("/ws");
+AsyncEventSource sseEvents("/events");
+
+const char *WIFI_SSID = "Ute";
+const char *WIFI_PASSWORD = NULL;
+
+static const uint32_t SOC_UPDATE_MS = 100;
+
+static SocEstimatorConfig gSocConfig = {
+  100.0f, // capacity (Ah)
+  2.0f,   // restCurrentA (A)
+  0.01f,  // restDvDtVs (V/s)
+  30000,  // restMinMs (ms)
+  0.0f,   // rintOhm (set when you add V + I*Rint)
+  1.0f,   // currentSign (+1: positive current = discharge)
+  0.2f,   // recalAlpha (0..1)
+  50.0f   // initialSocPercent
+};
+
+static SocEstimatorState gSocState = {};
+
+static float to_voltage(int16_t adcValue) {
+    return shuntAdc.computeVolts(adcValue);
+}
+
+float measure_current() {
+    //read adc voltage at current sense pin, convert to current
+    //use instance of adc associated with corect address
+    int16_t adcValue = shuntAdc.readADC_Differential_2_3();
+    float currentA = (to_voltage(adcValue) / (SHUNT_RESISTANCE_UOHM * 1e-6f)) / ISO_GAIN; // some maths
+
+    return currentA;
+}
 
 // -------------------- Setup / Loop --------------------
 void setup() {
@@ -35,6 +71,9 @@ void setup() {
   SPIFFS.begin();
   SPI.begin(); // sets CS to output and pull high
 
+  shuntAdc.begin(SHUNT_ADC_ADDR);
+  shuntAdc.setGain(GAIN_ONE);
+
   // TWAI init
   bms_can_init(CAN_TX, CAN_RX);
 
@@ -42,14 +81,14 @@ void setup() {
   ledcSetup(CHANNEL, FREQ, RESOLUTION);
   ledcAttachPin(GUAGE_PIN, CHANNEL);
 
-  wifi_start_ap(ssid, password);
+  wifi_start_ap(WIFI_SSID, WIFI_PASSWORD);
 
   if (MDNS.begin("esp32")) {
     Serial.println("MDNS responder started");
   }
   MDNS.addService("http", "tcp", 80);
 
-  web_ui_setup(server, ws, events);
+  web_ui_setup(webServer, webSocket, sseEvents);
 }
 
 void loop() {
@@ -59,15 +98,37 @@ void loop() {
   // 2) Poll for cell voltages
   bms_service_can_poll();
 
-  // 3) Update gauge
-  float battery_percent = bms_battery_percent_from_cells(g_primary_bmsc);
-  set_battery_guage(battery_percent);
+  // 3) SOC estimator update + gauge
+  static uint32_t lastSocUpdateMs = 0;
+  static float lastCurrentA = 0.0f;
+  static float lastPackVoltageV = 0.0f;
+  static float lastSocPercent = 0.0f;
+  uint32_t nowMs = millis();
+  if (nowMs - lastSocUpdateMs >= SOC_UPDATE_MS) {
+    lastSocUpdateMs = nowMs;
+    lastCurrentA = measure_current();
+    lastPackVoltageV = bms_pack_voltage_from_cells(gPrimaryBmsc);
+    float ocvSocPercent = bms_battery_percent_from_cells(gPrimaryBmsc);
+    lastSocPercent = soc_estimator_update(
+      gSocState, gSocConfig, nowMs, lastPackVoltageV, lastCurrentA, ocvSocPercent
+    );
+    set_battery_guage(lastSocPercent);
+
+    DBG_LOG_EVERY_MS(socDebug, 2000,
+      "SOC=%.1f%% OCV=%.1f%% I=%.2fA Vpack=%.2fV\n",
+      lastSocPercent, ocvSocPercent, lastCurrentA, lastPackVoltageV
+    );
+  }
 
   // 4) Stream to WS at fixed rate
-  static uint32_t lastWsMs = 0;
-  uint32_t now = millis();
-  if (now - lastWsMs >= 250) {
-    lastWsMs = now;
-    web_ui_send_data(ws);
+  static uint32_t lastWsUpdateMs = 0;
+  if (nowMs - lastWsUpdateMs >= 500) {
+    lastWsUpdateMs = nowMs;
+    float motorPowerW = lastCurrentA * lastPackVoltageV;
+
+    web_ui_send_data(webSocket, sseEvents, lastCurrentA, motorPowerW, lastSocPercent);
   }
+
+  webSocket.cleanupClients();
+  delay(1);
 }

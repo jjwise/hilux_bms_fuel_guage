@@ -17,6 +17,9 @@
           <span id="statusText" class="status">Disconnected</span>
           <span class="sep">•</span>
           <span id="lastSeen" class="muted">—</span>
+          <span class="sep">•</span>
+          <span class="muted">Msgs:</span>
+          <span id="msgCount" class="muted">0</span>
         </div>
       </div>
 
@@ -65,7 +68,17 @@
       <div class="card">
         <div class="label">ADC pack voltage</div>
         <div id="packAdcV" class="value">— V</div>
-        <div class="hint muted">If your firmware populates it</div>
+      </div>
+      <div class="card">
+        <div class="label">Motor current</div>
+        <div id="motorCurrent" class="value">?</div>
+        <div class="hint muted">A</div>
+      </div>
+
+      <div class="card">
+        <div class="label">Motor power</div>
+        <div id="motorPower" class="value">?</div>
+        <div class="hint muted">W</div>
       </div>
     </section>
 
@@ -77,9 +90,6 @@
 
       <div id="cellsGrid" class="cells"></div>
 
-      <div class="footer muted">
-        Tip: if values look wrong, log raw units (mV vs 0.1mV) in firmware.
-      </div>
     </section>
   </div>
 
@@ -120,6 +130,7 @@
   const statusDot  = document.getElementById("statusDot");
   const statusText = document.getElementById("statusText");
   const lastSeen   = document.getElementById("lastSeen");
+  const msgCountEl = document.getElementById("msgCount");
 
   const socText = document.getElementById("socText");
   const socBar  = document.getElementById("socBar");
@@ -127,6 +138,8 @@
   const packCellsV    = document.getElementById("packCellsV");
   const packCellsVSub = document.getElementById("packCellsVSub");
   const packAdcV      = document.getElementById("packAdcV");
+  const motorCurrent  = document.getElementById("motorCurrent");
+  const motorPower    = document.getElementById("motorPower");
 
   const cellMin   = document.getElementById("cellMin");
   const cellMax   = document.getElementById("cellMax");
@@ -137,7 +150,14 @@
 
   // WebSocket
   let ws = null;
+  let es = null;
   let reconnectTimer = null;
+  let keepAliveTimer = null;
+  let sseRetryTimer = null;
+  let msgCount = 0;
+  let latest = null;
+  let pending = false;
+  const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream;
 
   function setStatus(connected, text) {
     statusDot.classList.toggle("ok", connected);
@@ -159,6 +179,17 @@
     return `${p.toFixed(1)}%`;
   }
 
+  function fmtA(a) {
+    if (a === null || a === undefined || Number.isNaN(a)) return "?";
+    return `${a.toFixed(1)} A`;
+  }
+
+  function fmtW(w) {
+    if (w === null || w === undefined || Number.isNaN(w)) return "?";
+    if (Math.abs(w) >= 1000) return `${(w / 1000).toFixed(2)} kW`;
+    return `${w.toFixed(0)} W`;
+  }
+
   function updateUI(obj) {
     // Timestamp
     if (typeof obj.ts_ms === "number") {
@@ -176,6 +207,10 @@
     // Pack voltages
     packCellsV.textContent = fmtV(obj.pack_v_cells);
     packAdcV.textContent   = fmtV(obj.pack_v_adc);
+
+    // Motor current / power
+    motorCurrent.textContent = fmtA(obj.motor_current_a);
+    motorPower.textContent   = fmtW(obj.motor_power_w);
 
     // Cell list
     const cells = Array.isArray(obj.cells_mV) ? obj.cells_mV : [];
@@ -236,8 +271,22 @@
 
   function connect() {
     clearTimeout(reconnectTimer);
+    clearInterval(keepAliveTimer);
+    clearTimeout(sseRetryTimer);
 
-    const url = `ws://${location.hostname}/ws`;
+    if (isIOS) {
+      setStatus(true, "SSE");
+      startSSE();
+      return;
+    }
+
+    const host = location.host || location.hostname;
+    if (!host) {
+      setStatus(false, "No host");
+      return;
+    }
+    const proto = (location.protocol === "https:") ? "wss" : "ws";
+    const url = `${proto}://${host}/ws`;
     try {
       ws = new WebSocket(url); // no subprotocol needed for AsyncWebSocket
     } catch (e) {
@@ -248,25 +297,45 @@
 
     ws.onopen = () => {
       setStatus(true, "Connected");
+      msgCount = 0;
+      msgCountEl.textContent = "0";
+      if (es) { try { es.close(); } catch {} es = null; }
+      keepAliveTimer = setInterval(() => {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          try { ws.send("ping"); } catch {}
+        }
+      }, 10000);
     };
 
     ws.onmessage = (evt) => {
       setStatus(true, "Connected");
+      msgCount++;
+      msgCountEl.textContent = String(msgCount);
       try {
-        const obj = JSON.parse(evt.data);
-        updateUI(obj);
+        latest = JSON.parse(evt.data);
       } catch (e) {
         console.log("Bad JSON:", evt.data);
+        return;
       }
+      if (pending) return;
+      pending = true;
+      requestAnimationFrame(() => {
+        pending = false;
+        if (latest) updateUI(latest);
+      });
     };
 
     ws.onclose = () => {
       setStatus(false, "Disconnected");
+      clearInterval(keepAliveTimer);
       scheduleReconnect();
+      startSSE();
     };
 
     ws.onerror = () => {
       setStatus(false, "Error");
+      clearInterval(keepAliveTimer);
+      startSSE();
       // onclose will schedule reconnect
     };
   }
@@ -274,6 +343,37 @@
   function scheduleReconnect() {
     clearTimeout(reconnectTimer);
     reconnectTimer = setTimeout(connect, 1000);
+  }
+
+  function startSSE() {
+    if (es) return;
+    clearTimeout(sseRetryTimer);
+    try {
+      es = new EventSource("/events");
+    } catch (e) {
+      es = null;
+      return;
+    }
+    es.addEventListener("bms", (evt) => {
+      msgCount++;
+      msgCountEl.textContent = String(msgCount);
+      try {
+        latest = JSON.parse(evt.data);
+      } catch (e) {
+        return;
+      }
+      if (pending) return;
+      pending = true;
+      requestAnimationFrame(() => {
+        pending = false;
+        if (latest) updateUI(latest);
+      });
+    });
+    es.onerror = () => {
+      try { es.close(); } catch {}
+      es = null;
+      sseRetryTimer = setTimeout(startSSE, 1000);
+    };
   }
 
   btnReconnect.addEventListener("click", () => {

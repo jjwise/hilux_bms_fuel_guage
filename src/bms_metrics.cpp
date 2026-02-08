@@ -12,65 +12,70 @@ static float clamp01(float x) {
   return x;
 }
 
-bool bms_cell_stats(uint8_t bmsc, float &v_avg, float &v_min, float &v_max) {
-  uint32_t sum_raw = 0;
-  uint32_t count = 0;
-  uint16_t min_raw = 0xFFFF;
-  uint16_t max_raw = 0;
+bool bms_cell_stats(uint8_t bmscId, float &avgCellVoltageV, float &minCellVoltageV, float &maxCellVoltageV) {
+  uint32_t sumRaw = 0;
+  uint32_t cellCount = 0;
+  uint16_t minRaw = 0xFFFF;
+  uint16_t maxRaw = 0;
 
-  uint8_t ltcN = g_bms.ltc_count[bmsc];
-  if (ltcN == 0) ltcN = bms_pack_ltc_count();           // fallback
-  if (ltcN > MAX_LTC) ltcN = MAX_LTC;
+  uint8_t ltcCount = gBms.ltcCount[bmscId];
+  if (ltcCount == 0) ltcCount = bms_pack_ltc_count();           // fallback
+  if (ltcCount > MAX_LTC) ltcCount = MAX_LTC;
 
-  for (uint8_t l = 0; l < ltcN; l++) {
-    uint8_t cN = cells_in_ltc(l);
-    for (uint8_t c = 0; c < cN; c++) {
-      if (!g_bms.cell_valid[bmsc][l][c]) continue;
-      uint16_t raw = g_bms.cell_raw[bmsc][l][c];  // 0.1mV
-      sum_raw += raw;
-      count++;
-      if (raw < min_raw) min_raw = raw;
-      if (raw > max_raw) max_raw = raw;
+  for (uint8_t ltcIndex = 0; ltcIndex < ltcCount; ltcIndex++) {
+    uint8_t cellCountInLtc = cells_in_ltc(ltcIndex);
+    for (uint8_t cellIndex = 0; cellIndex < cellCountInLtc; cellIndex++) {
+      if (!gBms.cellValid[bmscId][ltcIndex][cellIndex]) continue;
+      uint16_t rawCell = gBms.cellRaw[bmscId][ltcIndex][cellIndex];  // 0.1mV
+      sumRaw += rawCell;
+      cellCount++;
+      if (rawCell < minRaw) minRaw = rawCell;
+      if (rawCell > maxRaw) maxRaw = rawCell;
     }
   }
 
-  if (count == 0) return false;
+  if (cellCount == 0) return false;
 
-  v_avg = (sum_raw / (float)count) * 0.0001f;
-  v_min = min_raw * 0.0001f;
-  v_max = max_raw * 0.0001f;
+  avgCellVoltageV = (sumRaw / (float)cellCount) * 0.0001f;
+  minCellVoltageV = minRaw * 0.0001f;
+  maxCellVoltageV = maxRaw * 0.0001f;
   return true;
 }
 
-float bms_pack_voltage_from_cells(uint8_t bmsc) {
-  float v_avg=0, v_min=0, v_max=0;
-  if (!bms_cell_stats(bmsc, v_avg, v_min, v_max)) return 0.0f;
+float bms_pack_voltage_from_cells(uint8_t bmscId) {
+  float avgCellVoltageV=0, minCellVoltageV=0, maxCellVoltageV=0;
+  if (!bms_cell_stats(bmscId, avgCellVoltageV, minCellVoltageV, maxCellVoltageV)) return 0.0f;
 
   // pack voltage = sum of all cell voltages (approx)
   // We can compute directly by summing raw; here we approximate: avg * cell_count
-  uint8_t total_cells = 0;
-  uint8_t ltcN = g_bms.ltc_count[bmsc];
-  if (ltcN == 0) ltcN = bms_pack_ltc_count();
-  if (ltcN > bms_pack_ltc_count()) ltcN = bms_pack_ltc_count();
-  for (uint8_t l=0; l<ltcN; l++) total_cells += cells_in_ltc(l);
+  uint8_t totalCellCount = 0;
+  uint8_t ltcCount = gBms.ltcCount[bmscId];
+  if (ltcCount == 0) ltcCount = bms_pack_ltc_count();
+  if (ltcCount > bms_pack_ltc_count()) ltcCount = bms_pack_ltc_count();
+  for (uint8_t ltcIndex = 0; ltcIndex < ltcCount; ltcIndex++) totalCellCount += cells_in_ltc(ltcIndex);
 
-  return v_avg * (float)total_cells;
+  return avgCellVoltageV * (float)totalCellCount;
 }
 
-float bms_battery_percent_from_cells(uint8_t bmsc) {
-  float v_avg=0, v_min=0, v_max=0;
-  if (!bms_cell_stats(bmsc, v_avg, v_min, v_max)) return 0.0f;
+float bms_battery_percent_from_cells(uint8_t bmscId) {
+  float avgCellVoltageV=0, minCellVoltageV=0, maxCellVoltageV=0;
+  if (!bms_cell_stats(bmscId, avgCellVoltageV, minCellVoltageV, maxCellVoltageV)) return 0.0f;
 
-  float soc_avg = clamp01((v_avg - CELL_LVC_V) / (CELL_HVC_V - CELL_LVC_V));
-  float soc_min = clamp01((v_min - CELL_LVC_V) / (CELL_HVC_V - CELL_LVC_V));
+  float socFromAvg = clamp01((avgCellVoltageV - CELL_LVC_V) / (CELL_HVC_V - CELL_LVC_V));
+  float socFromMin = clamp01((minCellVoltageV - CELL_LVC_V) / (CELL_HVC_V - CELL_LVC_V));
 
-  float soc = (soc_min < soc_avg) ? soc_min : soc_avg;
+  float socFraction = (socFromMin < socFromAvg) ? socFromMin : socFromAvg;
 
-  Serial.print("Battery Avg V: ");
-  Serial.println(v_avg);
-  Serial.print("Battery percentage: ");
-  Serial.println(soc_avg * 100.0f);
+  static uint32_t lastLogMs = 0;
+  uint32_t nowMs = millis();
+  if (nowMs - lastLogMs >= 2000) {
+    lastLogMs = nowMs;
+    Serial.print("Battery Avg V: ");
+    Serial.println(avgCellVoltageV);
+    Serial.print("Battery percentage: ");
+    Serial.println(socFromAvg * 100.0f);
+  }
 
   // Issues with some cells being less than cell_lvc_v
-  return soc * 100.0f;
+  return socFraction * 100.0f;
 }

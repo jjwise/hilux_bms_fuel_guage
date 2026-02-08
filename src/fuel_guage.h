@@ -24,6 +24,6 @@ const int FREQ = 5000;
 
 
 //recieves battery percentage and sets the battery guage.
-void set_battery_guage(float percentage);
+void set_battery_guage(float percent);
 
 #endif
