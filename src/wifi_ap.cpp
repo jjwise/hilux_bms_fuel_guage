@@ -1,8 +1,7 @@
 #include "wifi_ap.h"
 
 #include <WiFi.h>
-
-static const uint8_t WIFI_RETRIES = 30;
+#include "project_constants.h"
 
 extern const char *WIFI_SSID;
 extern const char *WIFI_PASSWORD;
@@ -12,8 +11,8 @@ bool wifi_off() {
   WiFi.disconnect(true, true);
   WiFi.mode(WIFI_OFF);
 
-  while ((WiFi.status() == WL_CONNECTED) && (connectionTries++ < WIFI_RETRIES)) {
-    delay(100);
+  while ((WiFi.status() == WL_CONNECTED) && (connectionTries++ < projectConstants::wifiAp::retryLimit)) {
+    delay(projectConstants::wifiAp::retryDelayMs);
   }
   return (WiFi.status() != WL_CONNECTED);
 }
@@ -22,8 +21,8 @@ bool wifi_on() {
   int connectionTries = 0;
   WiFi.softAP(WIFI_SSID, WIFI_PASSWORD);
 
-  while ((WiFi.status() != WL_CONNECTED) && (connectionTries++ < WIFI_RETRIES)) {
-    delay(100);
+  while ((WiFi.status() != WL_CONNECTED) && (connectionTries++ < projectConstants::wifiAp::retryLimit)) {
+    delay(projectConstants::wifiAp::retryDelayMs);
   }
   return (WiFi.status() == WL_CONNECTED);
 }

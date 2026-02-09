@@ -23,15 +23,6 @@ static float apply_voltage_correction(float voltageV, float currentA, const SocE
 static void update_rint_estimate(SocEstimatorState &st, SocEstimatorConfig &cfg,
                                  uint32_t nowMs, uint32_t deltaTimeMs,
                                  float packVoltageV, float currentA) {
-  static const float rintFilterAlpha = 0.15f;
-  static const float rintMinDeltaCurrentA = 8.0f;
-  static const float rintMinDeltaVoltageV = 0.08f;
-  static const float rintMinOhm = 0.002f;
-  static const float rintMaxOhm = 0.120f;
-  static const float rintUpdateAlpha = 0.10f;
-  static const uint32_t rintLoadSettleMs = 500;
-  static const uint32_t rintMaxRestAgeMs = 120000;
-
   if (!st.rintFilterInitialized) {
     st.rintFilterInitialized = true;
     st.filteredVoltageV = packVoltageV;
@@ -40,8 +31,8 @@ static void update_rint_estimate(SocEstimatorState &st, SocEstimatorConfig &cfg,
     return;
   }
 
-  st.filteredVoltageV += rintFilterAlpha * (packVoltageV - st.filteredVoltageV);
-  st.filteredCurrentA += rintFilterAlpha * (currentA - st.filteredCurrentA);
+  st.filteredVoltageV += socEstimatorConstants::kRintFilterAlpha * (packVoltageV - st.filteredVoltageV);
+  st.filteredCurrentA += socEstimatorConstants::kRintFilterAlpha * (currentA - st.filteredCurrentA);
 
   float deltaTimeS = deltaTimeMs / 1000.0f;
   if (deltaTimeS <= 0.0f) {
@@ -73,26 +64,26 @@ static void update_rint_estimate(SocEstimatorState &st, SocEstimatorConfig &cfg,
     float deltaCurrentFromRestA = st.filteredCurrentA - st.restSnapshotCurrentA;
 
     if (!st.loadSamplePending &&
-        restAgeMs <= rintMaxRestAgeMs &&
-        fabsf(deltaCurrentFromRestA) >= rintMinDeltaCurrentA) {
+        restAgeMs <= socEstimatorConstants::kRintMaxRestAgeMs &&
+        fabsf(deltaCurrentFromRestA) >= socEstimatorConstants::kRintMinDeltaCurrentA) {
       st.loadSamplePending = true;
       st.loadDetectMs = nowMs;
     }
 
     if (st.loadSamplePending) {
-      if (restAgeMs > rintMaxRestAgeMs) {
+      if (restAgeMs > socEstimatorConstants::kRintMaxRestAgeMs) {
         st.loadSamplePending = false;
         st.restSnapshotValid = false;
-      } else if ((nowMs - st.loadDetectMs) >= rintLoadSettleMs) {
+      } else if ((nowMs - st.loadDetectMs) >= socEstimatorConstants::kRintLoadSettleMs) {
         float settledDeltaCurrentA = st.filteredCurrentA - st.restSnapshotCurrentA;
         float settledDeltaVoltageV = st.restSnapshotVoltageV - st.filteredVoltageV;
-        if (fabsf(settledDeltaCurrentA) >= rintMinDeltaCurrentA &&
-            fabsf(settledDeltaVoltageV) >= rintMinDeltaVoltageV) {
+        if (fabsf(settledDeltaCurrentA) >= socEstimatorConstants::kRintMinDeltaCurrentA &&
+            fabsf(settledDeltaVoltageV) >= socEstimatorConstants::kRintMinDeltaVoltageV) {
           float rintCandidateOhm = settledDeltaVoltageV / settledDeltaCurrentA;
           if (isfinite(rintCandidateOhm) &&
-              rintCandidateOhm >= rintMinOhm &&
-              rintCandidateOhm <= rintMaxOhm) {
-            float alpha = clamp_unit(rintUpdateAlpha);
+              rintCandidateOhm >= socEstimatorConstants::kRintMinOhm &&
+              rintCandidateOhm <= socEstimatorConstants::kRintMaxOhm) {
+            float alpha = clamp_unit(socEstimatorConstants::kRintUpdateAlpha);
             cfg.rintOhm += alpha * (rintCandidateOhm - cfg.rintOhm);
             DBG_PRINTF("Rint update: cand=%.5f ohm, new=%.5f ohm\n",
                        rintCandidateOhm, cfg.rintOhm);

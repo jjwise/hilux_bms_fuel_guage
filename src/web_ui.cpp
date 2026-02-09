@@ -5,7 +5,7 @@
 #include <ArduinoJson.h>
 
 #include "bms_can.h"
-#include "bms_metrics.h"
+#include "project_constants.h"
 
 // -------------------- WebSocket event handler --------------------
 static void webSocketEvent(AsyncWebSocket *serverPtr, AsyncWebSocketClient *client,
@@ -43,6 +43,7 @@ static void webSocketEvent(AsyncWebSocket *serverPtr, AsyncWebSocketClient *clie
 
 // -------------------- WebSocket sending --------------------
 void web_ui_send_data(AsyncWebSocket& webSocket, AsyncEventSource& sseEvents,
+                      float packVoltageCellsV, float packVoltageAdcV,
                       float motorCurrentA, float motorPowerW, float socPercent) {
   const bool hasWsClients = webSocket.count() > 0;
   const bool hasSseClients = sseEvents.count() > 0;
@@ -50,7 +51,7 @@ void web_ui_send_data(AsyncWebSocket& webSocket, AsyncEventSource& sseEvents,
     return;
   }
 
-  DynamicJsonDocument jsonDoc(8192);
+  DynamicJsonDocument jsonDoc(projectConstants::webUi::jsonDocSize);
   JsonObject rootObj = jsonDoc.to<JsonObject>();
 
   rootObj["ts_ms"] = millis();
@@ -58,12 +59,8 @@ void web_ui_send_data(AsyncWebSocket& webSocket, AsyncEventSource& sseEvents,
   // SOC% and pack voltage
   rootObj["soc_percent"] = socPercent;
 
-  // If you have ADC pack voltage, put it here
-  float packVoltageAdc = 120.0f;
-  rootObj["pack_v_adc"] = packVoltageAdc;
-
-  float packVoltageCells = bms_pack_voltage_from_cells(gPrimaryBmsc);
-  rootObj["pack_v_cells"] = packVoltageCells;
+  rootObj["pack_v_adc"] = packVoltageAdcV;
+  rootObj["pack_v_cells"] = packVoltageCellsV;
 
   rootObj["motor_current_a"] = motorCurrentA;
   rootObj["motor_power_w"] = motorPowerW;
@@ -74,7 +71,10 @@ void web_ui_send_data(AsyncWebSocket& webSocket, AsyncEventSource& sseEvents,
     uint8_t cellCountInLtc = cells_in_ltc(ltcIndex);
     for (uint8_t cellIndex = 0; cellIndex < cellCountInLtc; cellIndex++) {
       if (gBms.cellValid[gPrimaryBmsc][ltcIndex][cellIndex]) {
-        uint16_t cellMv = (gBms.cellRaw[gPrimaryBmsc][ltcIndex][cellIndex] + 5) / 10; // 0.1mV -> mV
+        uint16_t cellMv = (
+          gBms.cellRaw[gPrimaryBmsc][ltcIndex][cellIndex] +
+          projectConstants::webUi::rawCellRoundOffset
+        ) / projectConstants::webUi::rawCellToMvDivisor; // 0.1mV -> mV
         cellMvArray.add(cellMv);
       } else {
         cellMvArray.add(nullptr);
@@ -83,17 +83,20 @@ void web_ui_send_data(AsyncWebSocket& webSocket, AsyncEventSource& sseEvents,
   }
 
   // min/max cell stats for UI
-  uint16_t minCellMv = 65535, maxCellMv = 0;
+  uint16_t minCellMv = projectConstants::webUi::invalidCellMinMv, maxCellMv = 0;
   for (uint8_t ltcIndex = 0; ltcIndex < bms_pack_ltc_count(); ltcIndex++) {
     uint8_t cellCountInLtc = cells_in_ltc(ltcIndex);
     for (uint8_t cellIndex = 0; cellIndex < cellCountInLtc; cellIndex++) {
       if (!gBms.cellValid[gPrimaryBmsc][ltcIndex][cellIndex]) continue;
-      uint16_t cellMv = (gBms.cellRaw[gPrimaryBmsc][ltcIndex][cellIndex] + 5) / 10;
+      uint16_t cellMv = (
+        gBms.cellRaw[gPrimaryBmsc][ltcIndex][cellIndex] +
+        projectConstants::webUi::rawCellRoundOffset
+      ) / projectConstants::webUi::rawCellToMvDivisor;
       if (cellMv < minCellMv) minCellMv = cellMv;
       if (cellMv > maxCellMv) maxCellMv = cellMv;
     }
   }
-  if (maxCellMv > 0 && minCellMv < 65535) {
+  if (maxCellMv > 0 && minCellMv < projectConstants::webUi::invalidCellMinMv) {
     rootObj["cell_min_mV"] = minCellMv;
     rootObj["cell_max_mV"] = maxCellMv;
     rootObj["cell_delta_mV"] = (uint16_t)(maxCellMv - minCellMv);
@@ -105,7 +108,7 @@ void web_ui_send_data(AsyncWebSocket& webSocket, AsyncEventSource& sseEvents,
     webSocket.textAll(jsonOut);
   }
   if (hasSseClients) {
-    sseEvents.send(jsonOut.c_str(), "bms", millis());
+    sseEvents.send(jsonOut.c_str(), projectConstants::webUi::eventNameBms, millis());
   }
 }
 

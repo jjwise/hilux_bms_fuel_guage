@@ -17,18 +17,8 @@
 #include "web_ui.h"
 #include "wifi_ap.h"
 #include "debug_log.h"
+#include "project_constants.h"
 
-// -------------------- Your existing constants --------------------
-const uint8_t IGNITION_PIN = 12; // also tdi
-const uint8_t CHARGE_PIN   = 13; // also tck
-
-// TWAI pins (GPIO matrix routable)
-static const gpio_num_t CAN_RX = GPIO_NUM_4;
-static const gpio_num_t CAN_TX = GPIO_NUM_5;
-
-#define SHUNT_ADC_ADDR 0x4B
-const float ISO_GAIN = 8.2f;
-const float SHUNT_RESISTANCE_UOHM = 125.0f; // micro-ohms
 Adafruit_ADS1115 shuntAdc;
 
 AsyncWebServer webServer(80);
@@ -38,47 +28,41 @@ AsyncEventSource sseEvents("/events");
 const char *WIFI_SSID = "Ute";
 const char *WIFI_PASSWORD = NULL;
 
-static const uint32_t SOC_UPDATE_MS = 100;
-
 static SocEstimatorConfig gSocConfig = {
-  64.0f,  // capacity (Ah) 0.8 * 0.64 * 128 Ah
-  10.0f,   // restCurrentA (A)
-  0.05f,  // restDvDtVs (V/s)
-  30000,  // restMinMs (ms)
-  0.032f, // rintOhm 
-  1.0f,   // currentSign (+1: positive current = discharge)
-  0.2f,   // recalAlpha (0..1)
-  50.0f   // initialSocPercent
+  projectConstants::socDefaults::capacityAh,
+  projectConstants::socDefaults::restCurrentA,
+  projectConstants::socDefaults::restDvDtVs,
+  projectConstants::socDefaults::restMinMs,
+  projectConstants::socDefaults::rintOhm,
+  projectConstants::socDefaults::currentSign,
+  projectConstants::socDefaults::recalAlpha,
+  projectConstants::socDefaults::initialSocPercent
 };
 
 static SocEstimatorState gSocState = {};
 
 static Preferences rintPrefs;
-static const char *rintPrefsNamespace = "bms";
-static const char *rintPrefsKey = "rintOhm";
-static const float rintSaveThreshold = 0.001f;
-static const uint32_t rintSaveIntervalMs = 5UL * 60UL * 1000UL;
 static float lastSavedRint = NAN;
 static uint32_t lastRintSaveMs = 0;
 
 static float loadRintFromNvs(float defaultRint) {
-  rintPrefs.begin(rintPrefsNamespace, true);
-  float rint = rintPrefs.getFloat(rintPrefsKey, defaultRint);
+  rintPrefs.begin(projectConstants::nvs::rintNamespace, true);
+  float rint = rintPrefs.getFloat(projectConstants::nvs::rintKey, defaultRint);
   rintPrefs.end();
   return rint;
 }
 
 static void saveRintToNvs(float rint) {
-  rintPrefs.begin(rintPrefsNamespace, false);
-  rintPrefs.putFloat(rintPrefsKey, rint);
+  rintPrefs.begin(projectConstants::nvs::rintNamespace, false);
+  rintPrefs.putFloat(projectConstants::nvs::rintKey, rint);
   rintPrefs.end();
 }
 
 static void maybeSaveRint(float rint, uint32_t nowMs) {
   if (!isfinite(rint)) return;
   bool firstSave = isnan(lastSavedRint);
-  bool bigChange = !firstSave && fabsf(rint - lastSavedRint) >= rintSaveThreshold;
-  bool timeElapsed = (nowMs - lastRintSaveMs) >= rintSaveIntervalMs;
+  bool bigChange = !firstSave && fabsf(rint - lastSavedRint) >= projectConstants::nvs::rintSaveThresholdOhm;
+  bool timeElapsed = (nowMs - lastRintSaveMs) >= projectConstants::nvs::rintSaveIntervalMs;
   if (firstSave || bigChange || timeElapsed) {
     saveRintToNvs(rint);
     lastSavedRint = rint;
@@ -94,7 +78,7 @@ float measure_current() {
     //read adc voltage at current sense pin, convert to current
     //use instance of adc associated with corect address
     int16_t adcValue = shuntAdc.readADC_Differential_2_3();
-    float currentA = (to_voltage(adcValue) / (SHUNT_RESISTANCE_UOHM * 1e-6f)) / ISO_GAIN; // some maths
+    float currentA = (to_voltage(adcValue) / (projectConstants::app::shuntResistanceUohm * 1e-6f)) / projectConstants::app::isoGain; // some maths
 
     return currentA;
 }
@@ -106,15 +90,15 @@ void setup() {
   SPIFFS.begin();
   SPI.begin(); // sets CS to output and pull high
 
-  shuntAdc.begin(SHUNT_ADC_ADDR);
+  shuntAdc.begin(projectConstants::app::shuntAdcAddr);
   shuntAdc.setGain(GAIN_ONE);
 
   // TWAI init
-  bms_can_init(CAN_TX, CAN_RX);
+  bms_can_init(projectConstants::app::canTxPin, projectConstants::app::canRxPin);
 
   // Fuel gauge PWM setup (from your headers)
-  ledcSetup(CHANNEL, FREQ, RESOLUTION);
-  ledcAttachPin(GUAGE_PIN, CHANNEL);
+  ledcSetup(projectConstants::fuelGauge::channel, projectConstants::fuelGauge::pwmFreqHz, projectConstants::fuelGauge::resolutionBits);
+  ledcAttachPin(projectConstants::fuelGauge::gaugePin, projectConstants::fuelGauge::channel);
 
   wifi_start_ap(WIFI_SSID, WIFI_PASSWORD);
 
@@ -143,7 +127,7 @@ void loop() {
   static float lastPackVoltageV = 0.0f;
   static float lastSocPercent = 0.0f;
   uint32_t nowMs = millis();
-  if (nowMs - lastSocUpdateMs >= SOC_UPDATE_MS) {
+  if (nowMs - lastSocUpdateMs >= projectConstants::app::socUpdateMs) {
     lastSocUpdateMs = nowMs;
     lastCurrentA = measure_current();
     lastPackVoltageV = bms_pack_voltage_from_cells(gPrimaryBmsc);
@@ -162,11 +146,19 @@ void loop() {
 
   // 4) Stream to WS at fixed rate
   static uint32_t lastWsUpdateMs = 0;
-  if (nowMs - lastWsUpdateMs >= 500) {
+  if (nowMs - lastWsUpdateMs >= projectConstants::app::wsUpdateMs) {
     lastWsUpdateMs = nowMs;
     float motorPowerW = lastCurrentA * lastPackVoltageV;
 
-    web_ui_send_data(webSocket, sseEvents, lastCurrentA, motorPowerW, lastSocPercent);
+    web_ui_send_data(
+      webSocket,
+      sseEvents,
+      lastPackVoltageV,
+      projectConstants::app::packVoltageAdcFallbackV,
+      lastCurrentA,
+      motorPowerW,
+      lastSocPercent
+    );
   }
 
   webSocket.cleanupClients();

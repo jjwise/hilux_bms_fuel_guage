@@ -2,6 +2,17 @@
 
 #include <Arduino.h>
 
+namespace socEstimatorConstants {
+static constexpr float kRintFilterAlpha = 0.15f;
+static constexpr float kRintMinDeltaCurrentA = 8.0f;
+static constexpr float kRintMinDeltaVoltageV = 0.08f;
+static constexpr float kRintMinOhm = 0.002f;
+static constexpr float kRintMaxOhm = 0.120f;
+static constexpr float kRintUpdateAlpha = 0.10f;
+static constexpr uint32_t kRintLoadSettleMs = 500;
+static constexpr uint32_t kRintMaxRestAgeMs = 120000;
+}
+
 struct SocEstimatorConfig {
   float capacityAh;         // Nominal capacity (Ah)
   float restCurrentA;       // Rest detection threshold (A)
