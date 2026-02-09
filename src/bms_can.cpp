@@ -17,8 +17,8 @@ static constexpr uint8_t  DD_BMSC_MASK8 = 0x30; // bits 4..5
 static constexpr uint8_t  DD_LTC_MASK8  = 0x07; // bits 0..2
 
 // plausible range for a cell in 0.1mV units (2.0V..5.0V)
-static constexpr uint16_t CELL_RAW_MIN = 20000;
-static constexpr uint16_t CELL_RAW_MAX = 50000;
+static constexpr uint16_t CELL_RAW_MIN = 33000;
+static constexpr uint16_t CELL_RAW_MAX = 42000;
 
 // Your pack layout: 3 LTC with 12 + 12 + 6 cells
 static constexpr uint8_t PACK_LTC_COUNT = 3;

@@ -4,6 +4,8 @@
 #include <SPIFFS.h>
 #include <ESPmDNS.h>
 #include <ESPAsyncWebServer.h>
+#include <Preferences.h>
+#include <math.h>
 
 #include <fuel_guage.h>
 #include <MAX14921.h>
@@ -39,17 +41,50 @@ const char *WIFI_PASSWORD = NULL;
 static const uint32_t SOC_UPDATE_MS = 100;
 
 static SocEstimatorConfig gSocConfig = {
-  100.0f, // capacity (Ah)
-  2.0f,   // restCurrentA (A)
-  0.01f,  // restDvDtVs (V/s)
+  64.0f,  // capacity (Ah) 0.8 * 0.64 * 128 Ah
+  10.0f,   // restCurrentA (A)
+  0.05f,  // restDvDtVs (V/s)
   30000,  // restMinMs (ms)
-  0.0f,   // rintOhm (set when you add V + I*Rint)
+  0.032f, // rintOhm 
   1.0f,   // currentSign (+1: positive current = discharge)
   0.2f,   // recalAlpha (0..1)
   50.0f   // initialSocPercent
 };
 
 static SocEstimatorState gSocState = {};
+
+static Preferences rintPrefs;
+static const char *rintPrefsNamespace = "bms";
+static const char *rintPrefsKey = "rintOhm";
+static const float rintSaveThreshold = 0.001f;
+static const uint32_t rintSaveIntervalMs = 5UL * 60UL * 1000UL;
+static float lastSavedRint = NAN;
+static uint32_t lastRintSaveMs = 0;
+
+static float loadRintFromNvs(float defaultRint) {
+  rintPrefs.begin(rintPrefsNamespace, true);
+  float rint = rintPrefs.getFloat(rintPrefsKey, defaultRint);
+  rintPrefs.end();
+  return rint;
+}
+
+static void saveRintToNvs(float rint) {
+  rintPrefs.begin(rintPrefsNamespace, false);
+  rintPrefs.putFloat(rintPrefsKey, rint);
+  rintPrefs.end();
+}
+
+static void maybeSaveRint(float rint, uint32_t nowMs) {
+  if (!isfinite(rint)) return;
+  bool firstSave = isnan(lastSavedRint);
+  bool bigChange = !firstSave && fabsf(rint - lastSavedRint) >= rintSaveThreshold;
+  bool timeElapsed = (nowMs - lastRintSaveMs) >= rintSaveIntervalMs;
+  if (firstSave || bigChange || timeElapsed) {
+    saveRintToNvs(rint);
+    lastSavedRint = rint;
+    lastRintSaveMs = nowMs;
+  }
+}
 
 static float to_voltage(int16_t adcValue) {
     return shuntAdc.computeVolts(adcValue);
@@ -83,6 +118,10 @@ void setup() {
 
   wifi_start_ap(WIFI_SSID, WIFI_PASSWORD);
 
+  gSocConfig.rintOhm = loadRintFromNvs(gSocConfig.rintOhm);
+  lastSavedRint = gSocConfig.rintOhm;
+  lastRintSaveMs = millis();
+
   if (MDNS.begin("esp32")) {
     Serial.println("MDNS responder started");
   }
@@ -113,6 +152,7 @@ void loop() {
       gSocState, gSocConfig, nowMs, lastPackVoltageV, lastCurrentA, ocvSocPercent
     );
     set_battery_guage(lastSocPercent);
+    maybeSaveRint(gSocConfig.rintOhm, nowMs);
 
     DBG_LOG_EVERY_MS(socDebug, 2000,
       "SOC=%.1f%% OCV=%.1f%% I=%.2fA Vpack=%.2fV\n",

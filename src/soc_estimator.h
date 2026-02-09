@@ -19,11 +19,22 @@ struct SocEstimatorState {
   uint32_t lastMs;
   float lastV;
   uint32_t restAccumMs;
+  bool rintFilterInitialized;
+  float filteredVoltageV;
+  float filteredCurrentA;
+  float lastFilteredVoltageV;
+  uint32_t rintRestAccumMs;
+  bool restSnapshotValid;
+  float restSnapshotVoltageV;
+  float restSnapshotCurrentA;
+  uint32_t restSnapshotMs;
+  bool loadSamplePending;
+  uint32_t loadDetectMs;
 };
 
 void soc_estimator_init(SocEstimatorState &st, const SocEstimatorConfig &cfg,
                         float ocvSocPercent, uint32_t nowMs, float packVoltageV);
 
-float soc_estimator_update(SocEstimatorState &st, const SocEstimatorConfig &cfg,
+float soc_estimator_update(SocEstimatorState &st, SocEstimatorConfig &cfg,
                            uint32_t nowMs, float packVoltageV,
                            float currentA, float ocvSocPercent);

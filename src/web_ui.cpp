@@ -44,6 +44,12 @@ static void webSocketEvent(AsyncWebSocket *serverPtr, AsyncWebSocketClient *clie
 // -------------------- WebSocket sending --------------------
 void web_ui_send_data(AsyncWebSocket& webSocket, AsyncEventSource& sseEvents,
                       float motorCurrentA, float motorPowerW, float socPercent) {
+  const bool hasWsClients = webSocket.count() > 0;
+  const bool hasSseClients = sseEvents.count() > 0;
+  if (!hasWsClients && !hasSseClients) {
+    return;
+  }
+
   DynamicJsonDocument jsonDoc(8192);
   JsonObject rootObj = jsonDoc.to<JsonObject>();
 
@@ -95,8 +101,12 @@ void web_ui_send_data(AsyncWebSocket& webSocket, AsyncEventSource& sseEvents,
 
   String jsonOut;
   serializeJson(jsonDoc, jsonOut);
-  webSocket.textAll(jsonOut);
-  sseEvents.send(jsonOut.c_str(), "bms", millis());
+  if (hasWsClients) {
+    webSocket.textAll(jsonOut);
+  }
+  if (hasSseClients) {
+    sseEvents.send(jsonOut.c_str(), "bms", millis());
+  }
 }
 
 void web_ui_setup(AsyncWebServer& webServer, AsyncWebSocket& webSocket, AsyncEventSource& sseEvents) {
