@@ -45,6 +45,14 @@ static Preferences rintPrefs;
 static float lastSavedRint = NAN;
 static uint32_t lastRintSaveMs = 0;
 
+static uint8_t pack_cell_count() {
+  uint8_t totalCells = 0;
+  for (uint8_t ltcIndex = 0; ltcIndex < bms_pack_ltc_count(); ltcIndex++) {
+    totalCells += cells_in_ltc(ltcIndex);
+  }
+  return totalCells;
+}
+
 static float loadRintFromNvs(float defaultRint) {
   rintPrefs.begin(projectConstants::nvs::rintNamespace, true);
   float rint = rintPrefs.getFloat(projectConstants::nvs::rintKey, defaultRint);
@@ -107,7 +115,7 @@ void setup() {
   lastRintSaveMs = millis();
 
   if (MDNS.begin("esp32")) {
-    Serial.println("MDNS responder started");
+    DBG_PRINTLN("MDNS responder started");
   }
   MDNS.addService("http", "tcp", 80);
 
@@ -126,21 +134,27 @@ void loop() {
   static float lastCurrentA = 0.0f;
   static float lastPackVoltageV = 0.0f;
   static float lastSocPercent = 0.0f;
+  static float lastVoltageSocPercent = -1.0f;
+  static float lastDisplaySocPercent = 0.0f;
   uint32_t nowMs = millis();
   if (nowMs - lastSocUpdateMs >= projectConstants::app::socUpdateMs) {
     lastSocUpdateMs = nowMs;
     lastCurrentA = measure_current();
+    uint8_t totalCellCount = pack_cell_count();
     lastPackVoltageV = bms_pack_voltage_from_cells(gPrimaryBmsc);
-    float ocvSocPercent = bms_battery_percent_from_cells(gPrimaryBmsc);
     lastSocPercent = soc_estimator_update(
-      gSocState, gSocConfig, nowMs, lastPackVoltageV, lastCurrentA, ocvSocPercent
+      gSocState, gSocConfig, nowMs, lastPackVoltageV, lastCurrentA, totalCellCount
     );
-    set_battery_guage(lastSocPercent);
+    lastVoltageSocPercent = gSocState.lastVoltageSocPercent;
+    lastDisplaySocPercent = isfinite(gSocState.userDisplaySocPercent)
+      ? gSocState.userDisplaySocPercent
+      : lastSocPercent;
+    set_battery_guage(lastDisplaySocPercent);
     maybeSaveRint(gSocConfig.rintOhm, nowMs);
 
     DBG_LOG_EVERY_MS(socDebug, 2000,
-      "SOC=%.1f%% OCV=%.1f%% I=%.2fA Vpack=%.2fV\n",
-      lastSocPercent, ocvSocPercent, lastCurrentA, lastPackVoltageV
+      "SOC=%.1f%% VSOC=%.1f%% UI=%.1f%% I=%.2fA Vpack=%.2fV\n",
+      lastSocPercent, lastVoltageSocPercent, lastDisplaySocPercent, lastCurrentA, lastPackVoltageV
     );
   }
 
@@ -157,7 +171,11 @@ void loop() {
       projectConstants::app::packVoltageAdcFallbackV,
       lastCurrentA,
       motorPowerW,
-      lastSocPercent
+      lastDisplaySocPercent,
+      lastSocPercent,
+      lastVoltageSocPercent,
+      gSocConfig.rintOhm,
+      lastSavedRint
     );
   }
 

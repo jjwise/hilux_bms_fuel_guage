@@ -80,6 +80,28 @@
         <div id="motorPower" class="value">?</div>
         <div class="hint muted">W</div>
       </div>
+
+      <div class="card">
+        <div class="label">SOC internal</div>
+        <div id="socInternal" class="value">?</div>
+      </div>
+
+      <div class="card">
+        <div class="label">SOC voltage</div>
+        <div id="socVoltage" class="value">?</div>
+      </div>
+
+      <div class="card">
+        <div class="label">Rint live</div>
+        <div id="rintLive" class="value">?</div>
+        <div class="hint muted">mOhm</div>
+      </div>
+
+      <div class="card">
+        <div class="label">Rint saved</div>
+        <div id="rintSaved" class="value">?</div>
+        <div class="hint muted">mOhm</div>
+      </div>
     </section>
 
     <section class="panel">
@@ -140,6 +162,10 @@
   const packAdcV      = document.getElementById("packAdcV");
   const motorCurrent  = document.getElementById("motorCurrent");
   const motorPower    = document.getElementById("motorPower");
+  const socInternal   = document.getElementById("socInternal");
+  const socVoltage    = document.getElementById("socVoltage");
+  const rintLive      = document.getElementById("rintLive");
+  const rintSaved     = document.getElementById("rintSaved");
 
   const cellMin   = document.getElementById("cellMin");
   const cellMax   = document.getElementById("cellMax");
@@ -190,6 +216,11 @@
     return `${w.toFixed(0)} W`;
   }
 
+  function fmtMOhm(r) {
+    if (r === null || r === undefined || Number.isNaN(r)) return "?";
+    return `${(r * 1000).toFixed(2)}`;
+  }
+
   function updateUI(obj) {
     // Timestamp
     if (typeof obj.ts_ms === "number") {
@@ -211,6 +242,10 @@
     // Motor current / power
     motorCurrent.textContent = fmtA(obj.motor_current_a);
     motorPower.textContent   = fmtW(obj.motor_power_w);
+    socInternal.textContent  = fmtPct(obj.soc_internal_percent);
+    socVoltage.textContent   = fmtPct(obj.soc_voltage_percent);
+    rintLive.textContent     = fmtMOhm(obj.rint_ohm);
+    rintSaved.textContent    = fmtMOhm(obj.rint_saved_ohm);
 
     // Cell list
     const cells = Array.isArray(obj.cells_mV) ? obj.cells_mV : [];

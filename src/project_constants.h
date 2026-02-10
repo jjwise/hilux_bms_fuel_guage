@@ -13,7 +13,7 @@ static constexpr float isoGain = 8.2f;
 static constexpr float shuntResistanceUohm = 125.0f;
 static constexpr uint32_t socUpdateMs = 100;
 static constexpr uint32_t wsUpdateMs = 500;
-static constexpr float packVoltageAdcFallbackV = 120.0f;
+static constexpr float packVoltageAdcFallbackV = 121.5f;
 }
 
 namespace nvs {
@@ -40,14 +40,26 @@ static constexpr uint32_t logIntervalMs = 2000;
 }
 
 namespace socDefaults {
-static constexpr float capacityAh = 64.0f;
+static constexpr float capacityAh = 80.0f;
 static constexpr float restCurrentA = 10.0f;
-static constexpr float restDvDtVs = 0.05f;
+static constexpr float restDvDtVs = 0.1f;
 static constexpr uint32_t restMinMs = 30000;
 static constexpr float rintOhm = 0.032f;
 static constexpr float currentSign = 1.0f;
 static constexpr float recalAlpha = 0.2f;
 static constexpr float initialSocPercent = 50.0f;
+}
+
+namespace socModel {
+// Temporary Leaf Gen2 OCV->SOC curve.
+// TODO: Replace with measured rested OCV data for your modules (temperature-aware if possible).
+static constexpr float leafGen2OcvV[] = {
+  3.20f, 3.35f, 3.46f, 3.55f, 3.63f, 3.70f, 3.75f, 3.79f, 3.84f, 3.90f, 3.98f, 4.06f, 4.14f
+};
+static constexpr float leafGen2SocPct[] = {
+  0.0f, 5.0f, 10.0f, 18.0f, 28.0f, 38.0f, 48.0f, 58.0f, 68.0f, 78.0f, 88.0f, 95.0f, 100.0f
+};
+static constexpr size_t leafGen2PointCount = sizeof(leafGen2OcvV) / sizeof(leafGen2OcvV[0]);
 }
 
 namespace wifiAp {

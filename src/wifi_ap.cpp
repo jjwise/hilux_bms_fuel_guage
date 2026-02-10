@@ -2,6 +2,7 @@
 
 #include <WiFi.h>
 #include "project_constants.h"
+#include "debug_log.h"
 
 extern const char *WIFI_SSID;
 extern const char *WIFI_PASSWORD;
@@ -33,6 +34,5 @@ void wifi_start_ap(const char* apSsid, const char* apPassword) {
   WiFi.setTxPower(WIFI_POWER_19_5dBm);
   WiFi.softAP(apSsid, apPassword);
   IPAddress apIp = WiFi.softAPIP();
-  Serial.print("AP IP address: ");
-  Serial.println(apIp);
+  DBG_PRINTF("AP IP address: %u.%u.%u.%u\n", apIp[0], apIp[1], apIp[2], apIp[3]);
 }

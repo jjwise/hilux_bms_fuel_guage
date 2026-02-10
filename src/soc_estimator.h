@@ -26,7 +26,10 @@ struct SocEstimatorConfig {
 
 struct SocEstimatorState {
   bool initialized;
+  bool ocvBootstrapApplied;
   float socPercent;
+  float lastVoltageSocPercent;
+  float userDisplaySocPercent;
   uint32_t lastMs;
   float lastV;
   uint32_t restAccumMs;
@@ -44,8 +47,8 @@ struct SocEstimatorState {
 };
 
 void soc_estimator_init(SocEstimatorState &st, const SocEstimatorConfig &cfg,
-                        float ocvSocPercent, uint32_t nowMs, float packVoltageV);
+                        uint32_t nowMs, float packVoltageV, float currentA, uint8_t cellCount);
 
 float soc_estimator_update(SocEstimatorState &st, SocEstimatorConfig &cfg,
                            uint32_t nowMs, float packVoltageV,
-                           float currentA, float ocvSocPercent);
+                           float currentA, uint8_t cellCount);

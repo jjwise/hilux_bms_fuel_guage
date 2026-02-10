@@ -6,37 +6,38 @@
 
 #include "bms_can.h"
 #include "project_constants.h"
+#include "debug_log.h"
 
 // -------------------- WebSocket event handler --------------------
 static void webSocketEvent(AsyncWebSocket *serverPtr, AsyncWebSocketClient *client,
                            AwsEventType type, void *eventArg, uint8_t *payload, size_t payloadLen) {
   switch(type) {
     case WS_EVT_DISCONNECT:
-      Serial.printf("[%u] Disconnected\n", client->id());
+      DBG_PRINTF("[%u] Disconnected\n", client->id());
       break;
     case WS_EVT_CONNECT:
-      Serial.printf("[%u] Connected\n", client->id());
+      DBG_PRINTF("[%u] Connected\n", client->id());
       client->ping();
       break;
     case WS_EVT_ERROR:
-      Serial.printf("ws[%s][%u] error(%u) len=%u\n",
-                    serverPtr->url(), client->id(),
-                    *((uint16_t*)eventArg), (unsigned)payloadLen);
+      DBG_PRINTF("ws[%s][%u] error(%u) len=%u\n",
+                 serverPtr->url(), client->id(),
+                 *((uint16_t*)eventArg), (unsigned)payloadLen);
       if (payload && payloadLen > 0) {
-        Serial.print("ws error payload (hex): ");
+        DBG_PRINTF("ws error payload (hex): ");
         for (size_t byteIndex = 0; byteIndex < payloadLen; byteIndex++) {
-          Serial.printf("%02X", payload[byteIndex]);
-          if (byteIndex + 1 < payloadLen) Serial.print(' ');
+          DBG_PRINTF("%02X", payload[byteIndex]);
+          if (byteIndex + 1 < payloadLen) DBG_PRINTF(" ");
         }
-        Serial.println();
+        DBG_PRINTF("\n");
       }
       break;
     case WS_EVT_PONG:
-      Serial.printf("ws[%s][%u] pong[%u]\n", serverPtr->url(), client->id(), (unsigned)payloadLen);
+      DBG_PRINTF("ws[%s][%u] pong[%u]\n", serverPtr->url(), client->id(), (unsigned)payloadLen);
       break;
     case WS_EVT_DATA:
       // Implement commands here if you want (enable/disable polling, etc.)
-      // Serial.println("WS data received");
+      // DBG_PRINTLN("WS data received");
       break;
   }
 }
@@ -44,29 +45,35 @@ static void webSocketEvent(AsyncWebSocket *serverPtr, AsyncWebSocketClient *clie
 // -------------------- WebSocket sending --------------------
 void web_ui_send_data(AsyncWebSocket& webSocket, AsyncEventSource& sseEvents,
                       float packVoltageCellsV, float packVoltageAdcV,
-                      float motorCurrentA, float motorPowerW, float socPercent) {
+                      float motorCurrentA, float motorPowerW,
+                      float socDisplayPercent, float socInternalPercent, float socVoltagePercent,
+                      float rintOhm, float rintSavedOhm) {
   const bool hasWsClients = webSocket.count() > 0;
   const bool hasSseClients = sseEvents.count() > 0;
   if (!hasWsClients && !hasSseClients) {
     return;
   }
 
-  DynamicJsonDocument jsonDoc(projectConstants::webUi::jsonDocSize);
+  JsonDocument jsonDoc;
   JsonObject rootObj = jsonDoc.to<JsonObject>();
 
   rootObj["ts_ms"] = millis();
 
   // SOC% and pack voltage
-  rootObj["soc_percent"] = socPercent;
+  rootObj["soc_percent"] = socDisplayPercent;
+  rootObj["soc_internal_percent"] = socInternalPercent;
+  rootObj["soc_voltage_percent"] = socVoltagePercent;
 
   rootObj["pack_v_adc"] = packVoltageAdcV;
   rootObj["pack_v_cells"] = packVoltageCellsV;
 
   rootObj["motor_current_a"] = motorCurrentA;
   rootObj["motor_power_w"] = motorPowerW;
+  rootObj["rint_ohm"] = rintOhm;
+  rootObj["rint_saved_ohm"] = rintSavedOhm;
 
   // Cells: exactly 30 values (12+12+6) for the primary BMSC
-  JsonArray cellMvArray = rootObj.createNestedArray("cells_mV");
+  JsonArray cellMvArray = rootObj["cells_mV"].to<JsonArray>();
   for (uint8_t ltcIndex = 0; ltcIndex < bms_pack_ltc_count(); ltcIndex++) {
     uint8_t cellCountInLtc = cells_in_ltc(ltcIndex);
     for (uint8_t cellIndex = 0; cellIndex < cellCountInLtc; cellIndex++) {

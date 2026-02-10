@@ -3,6 +3,7 @@
 #include <math.h>
 
 #include "debug_log.h"
+#include "project_constants.h"
 
 static float clamp_percent(float x) {
   if (x < 0.0f) return 0.0f;
@@ -16,8 +17,70 @@ static float clamp_unit(float x) {
   return x;
 }
 
+static bool is_valid_ocv_percent(float ocvSocPercent) {
+  return isfinite(ocvSocPercent) && ocvSocPercent >= 0.0f && ocvSocPercent <= 100.0f;
+}
+
 static float apply_voltage_correction(float voltageV, float currentA, const SocEstimatorConfig &cfg) {
   return voltageV + (currentA * cfg.rintOhm);
+}
+
+static float estimate_soc_from_leaf_gen2_ocv(float correctedPackVoltageV, uint8_t cellCount) {
+  if (!isfinite(correctedPackVoltageV) || correctedPackVoltageV <= 0.0f || cellCount == 0) {
+    return -1.0f;
+  }
+  const float cellVoltageV = correctedPackVoltageV / (float)cellCount;
+  // Reject implausible voltages so missing/invalid CAN data doesn't masquerade as 0% SOC.
+  if (cellVoltageV < 2.5f || cellVoltageV > 4.3f) {
+    return -1.0f;
+  }
+  if (cellVoltageV <= projectConstants::socModel::leafGen2OcvV[0]) return projectConstants::socModel::leafGen2SocPct[0];
+  if (cellVoltageV >= projectConstants::socModel::leafGen2OcvV[projectConstants::socModel::leafGen2PointCount - 1]) {
+    return projectConstants::socModel::leafGen2SocPct[projectConstants::socModel::leafGen2PointCount - 1];
+  }
+
+  for (size_t i = 1; i < projectConstants::socModel::leafGen2PointCount; i++) {
+    if (cellVoltageV <= projectConstants::socModel::leafGen2OcvV[i]) {
+      const float v0 = projectConstants::socModel::leafGen2OcvV[i - 1];
+      const float v1 = projectConstants::socModel::leafGen2OcvV[i];
+      const float s0 = projectConstants::socModel::leafGen2SocPct[i - 1];
+      const float s1 = projectConstants::socModel::leafGen2SocPct[i];
+      const float t = (cellVoltageV - v0) / (v1 - v0);
+      return s0 + t * (s1 - s0);
+    }
+  }
+  return -1.0f;
+}
+
+static float estimate_soc_from_leaf_gen2_cell_ocv(float cellVoltageV) {
+  if (!isfinite(cellVoltageV)) return -1.0f;
+  if (cellVoltageV <= projectConstants::socModel::leafGen2OcvV[0]) return projectConstants::socModel::leafGen2SocPct[0];
+  if (cellVoltageV >= projectConstants::socModel::leafGen2OcvV[projectConstants::socModel::leafGen2PointCount - 1]) {
+    return projectConstants::socModel::leafGen2SocPct[projectConstants::socModel::leafGen2PointCount - 1];
+  }
+
+  for (size_t i = 1; i < projectConstants::socModel::leafGen2PointCount; i++) {
+    if (cellVoltageV <= projectConstants::socModel::leafGen2OcvV[i]) {
+      const float v0 = projectConstants::socModel::leafGen2OcvV[i - 1];
+      const float v1 = projectConstants::socModel::leafGen2OcvV[i];
+      const float s0 = projectConstants::socModel::leafGen2SocPct[i - 1];
+      const float s1 = projectConstants::socModel::leafGen2SocPct[i];
+      const float t = (cellVoltageV - v0) / (v1 - v0);
+      return s0 + t * (s1 - s0);
+    }
+  }
+  return -1.0f;
+}
+
+static float scale_internal_soc_for_user_display(float internalSocPercent) {
+  if (!isfinite(internalSocPercent)) return -1.0f;
+  const float lowSoc = estimate_soc_from_leaf_gen2_cell_ocv(projectConstants::bmsMetrics::cellLvcV);
+  const float highSoc = estimate_soc_from_leaf_gen2_cell_ocv(projectConstants::bmsMetrics::cellHvcV);
+  if (!isfinite(lowSoc) || !isfinite(highSoc) || highSoc <= lowSoc) {
+    return clamp_percent(internalSocPercent);
+  }
+  const float unit = (internalSocPercent - lowSoc) / (highSoc - lowSoc);
+  return clamp_percent(unit * 100.0f);
 }
 
 static void update_rint_estimate(SocEstimatorState &st, SocEstimatorConfig &cfg,
@@ -99,13 +162,20 @@ static void update_rint_estimate(SocEstimatorState &st, SocEstimatorConfig &cfg,
 }
 
 void soc_estimator_init(SocEstimatorState &st, const SocEstimatorConfig &cfg,
-                        float ocvSocPercent, uint32_t nowMs, float packVoltageV) {
+                        uint32_t nowMs, float packVoltageV, float currentA, uint8_t cellCount) {
+  const float correctedVoltageV = apply_voltage_correction(packVoltageV, currentA, cfg);
+  const float voltageSocPercent = estimate_soc_from_leaf_gen2_ocv(correctedVoltageV, cellCount);
+
   st.initialized = true;
-  if (ocvSocPercent >= 0.0f) {
-    st.socPercent = clamp_percent(ocvSocPercent);
+  st.ocvBootstrapApplied = false;
+  st.lastVoltageSocPercent = voltageSocPercent;
+  if (is_valid_ocv_percent(voltageSocPercent)) {
+    st.socPercent = clamp_percent(voltageSocPercent);
+    st.ocvBootstrapApplied = true;
   } else {
     st.socPercent = clamp_percent(cfg.initialSocPercent);
   }
+  st.userDisplaySocPercent = scale_internal_soc_for_user_display(st.socPercent);
   st.lastMs = nowMs;
   st.lastV = packVoltageV;
   st.restAccumMs = 0;
@@ -124,9 +194,9 @@ void soc_estimator_init(SocEstimatorState &st, const SocEstimatorConfig &cfg,
 
 float soc_estimator_update(SocEstimatorState &st, SocEstimatorConfig &cfg,
                            uint32_t nowMs, float packVoltageV,
-                           float currentA, float ocvSocPercent) {
+                           float currentA, uint8_t cellCount) {
   if (!st.initialized) {
-    soc_estimator_init(st, cfg, ocvSocPercent, nowMs, packVoltageV);
+    soc_estimator_init(st, cfg, nowMs, packVoltageV, currentA, cellCount);
     return st.socPercent;
   }
 
@@ -137,6 +207,14 @@ float soc_estimator_update(SocEstimatorState &st, SocEstimatorConfig &cfg,
   update_rint_estimate(st, cfg, nowMs, deltaTimeMs, packVoltageV, currentA);
 
   float correctedVoltageV = apply_voltage_correction(packVoltageV, currentA, cfg);
+  float voltageSocPercent = estimate_soc_from_leaf_gen2_ocv(correctedVoltageV, cellCount);
+  st.lastVoltageSocPercent = voltageSocPercent;
+
+  // One-time OCV bootstrap as soon as valid cell-derived SOC is available.
+  if (!st.ocvBootstrapApplied && is_valid_ocv_percent(voltageSocPercent)) {
+    st.socPercent = clamp_percent(voltageSocPercent);
+    st.ocvBootstrapApplied = true;
+  }
 
   // Coulomb counting
   if (cfg.capacityAh > 0.0f) {
@@ -156,16 +234,18 @@ float soc_estimator_update(SocEstimatorState &st, SocEstimatorConfig &cfg,
     st.restAccumMs = 0;
   }
 
-  if (st.restAccumMs >= cfg.restMinMs && ocvSocPercent >= 0.0f) {
+  if (st.restAccumMs >= cfg.restMinMs && is_valid_ocv_percent(voltageSocPercent)) {
     float recalibrationAlpha = cfg.recalAlpha;
     if (recalibrationAlpha < 0.0f) recalibrationAlpha = 0.0f;
     if (recalibrationAlpha > 1.0f) recalibrationAlpha = 1.0f;
-    st.socPercent = clamp_percent((st.socPercent * (1.0f - recalibrationAlpha)) + (ocvSocPercent * recalibrationAlpha));
+    st.socPercent = clamp_percent((st.socPercent * (1.0f - recalibrationAlpha)) + (voltageSocPercent * recalibrationAlpha));
     if (!wasRestReady) {
       DBG_PRINTF("SOC recal: est=%.1f%% ocv=%.1f%% alpha=%.2f restMs=%lu\n",
-                 st.socPercent, ocvSocPercent, recalibrationAlpha, (unsigned long)st.restAccumMs);
+                 st.socPercent, voltageSocPercent, recalibrationAlpha, (unsigned long)st.restAccumMs);
     }
   }
+
+  st.userDisplaySocPercent = scale_internal_soc_for_user_display(st.socPercent);
 
   st.lastMs = nowMs;
   st.lastV = correctedVoltageV;

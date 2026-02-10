@@ -2,6 +2,7 @@
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "debug_log.h"
 
 // -------------------- Thunderstruck BMS CAN decode --------------------
 // IDs from your spec (29-bit extended)
@@ -90,10 +91,8 @@ static void handle_bms_status(const uint8_t* payload, uint8_t payloadLen) {
   uint8_t bmscId   = payload[1] & 0x03;
   uint8_t ltcCount = payload[4];
 
-  Serial.print("BMS ID: ");
-  Serial.println(bmscId);
-  Serial.print("LTC Count (reported): ");
-  Serial.println(ltcCount);
+  DBG_PRINTF("BMS ID: %u\n", bmscId);
+  DBG_PRINTF("LTC Count (reported): %u\n", ltcCount);
 
   if (bmscId < MAX_BMSC) {
     // You told us the pack is 3 LTC (12+12+6). Force it.
@@ -145,7 +144,7 @@ void bms_service_can_rx() {
     const uint8_t  payloadLen = rxMessage.data_length_code;
 
     // Helpful debug when you're not matching expected IDs:
-    // Serial.printf("CAN RX ext=%d rtr=%d id=0x%08lX len=%u\n", msg.extd, msg.rtr, (unsigned long)id, len);
+    // DBG_PRINTF("CAN RX ext=%d rtr=%d id=0x%08lX len=%u\n", rxMessage.extd, rxMessage.rtr, (unsigned long)messageId, payloadLen);
 
     uint8_t payload[8] = {0};
     for (uint8_t byteIndex = 0; byteIndex < payloadLen && byteIndex < 8; byteIndex++) {
@@ -199,13 +198,13 @@ void bms_can_init(gpio_num_t canTx, gpio_num_t canRx) {
 
   esp_err_t result = twai_driver_install(&generalConfig, &timingConfig, &filterConfig);
   if (result != ESP_OK) {
-    Serial.printf("twai_driver_install failed: %d\n", result);
+    DBG_PRINTF("twai_driver_install failed: %d\n", result);
     while (true) delay(1000);
   }
 
   result = twai_start();
   if (result != ESP_OK) {
-    Serial.printf("twai_start failed: %d\n", result);
+    DBG_PRINTF("twai_start failed: %d\n", result);
     while (true) delay(1000);
   }
 }
